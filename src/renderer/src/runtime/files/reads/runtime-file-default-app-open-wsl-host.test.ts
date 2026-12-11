@@ -1,15 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerWindowsPathAccessEnvironments } from '@/lib/files/os-open/windows-path-access'
 import type * as RangeClient from './runtime-file-range-client'
+import type * as GrantModule from '../grants/runtime-terminal-artifact-grant'
+import { useAppStore } from '@/store'
+import { RuntimeRpcCallError } from '../../rpc/calls/runtime-rpc-result'
 
-const { statRemoteRuntimeFile, downloadRemoteRuntimeFile } = vi.hoisted(() => ({
-  statRemoteRuntimeFile: vi.fn(),
-  downloadRemoteRuntimeFile: vi.fn()
-}))
+const { statRemoteRuntimeFile, downloadRemoteRuntimeFile, renewRestoredHostFileGrant } = vi.hoisted(
+  () => ({
+    statRemoteRuntimeFile: vi.fn(),
+    downloadRemoteRuntimeFile: vi.fn(),
+    renewRestoredHostFileGrant: vi.fn()
+  })
+)
 
 vi.mock('./runtime-file-range-client', async (importOriginal) => ({
   ...(await importOriginal<typeof RangeClient>()),
   statRemoteRuntimeFile
+}))
+vi.mock('../grants/runtime-terminal-artifact-grant', async (importOriginal) => ({
+  ...(await importOriginal<typeof GrantModule>()),
+  renewRestoredHostFileGrant
 }))
 vi.mock('./runtime-remote-file-download', () => ({
   downloadRemoteRuntimeFile,
@@ -53,6 +63,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  useAppStore.setState({ wslHostStatuses: {} })
+  renewRestoredHostFileGrant.mockReset()
   vi.unstubAllGlobals()
   registerWindowsPathAccessEnvironments(() => [])
 })
@@ -106,5 +118,53 @@ describe('default-app open of a WSL host file (#63251)', () => {
     })
     await openRuntimeFileWithDefaultApp(hostFile('wsl-ubuntu')).catch(() => undefined)
     expect(openFilePath).not.toHaveBeenCalledWith(expect.anything(), 'runtime:wsl-ubuntu')
+  })
+
+  it('says a stopped distro is stopped, without asking its host, and offers no boot of its own (E9)', async () => {
+    useAppStore.setState({
+      wslHostStatuses: {
+        'wsl-ubuntu': {
+          environmentId: 'wsl-ubuntu',
+          distro: 'Ubuntu',
+          state: 'distro-stopped',
+          detail: null
+        }
+      }
+    })
+    await expect(openRuntimeFileWithDefaultApp(hostFile('wsl-ubuntu'))).rejects.toThrow(
+      'Ubuntu is stopped'
+    )
+    expect(statRemoteRuntimeFile).not.toHaveBeenCalled()
+    expect(openFilePath).not.toHaveBeenCalled()
+  })
+
+  it('renews an expired grant instead of calling the running host unverifiable', async () => {
+    statRemoteRuntimeFile.mockRejectedValueOnce(
+      new RuntimeRpcCallError({
+        id: '1',
+        ok: false,
+        error: { code: 'invalid_argument', message: 'terminal_file_grant_expired' },
+        _meta: { runtimeId: 'r' }
+      })
+    )
+    renewRestoredHostFileGrant.mockResolvedValueOnce('grant-2')
+    const granted = {
+      ...hostFile('wsl-ubuntu'),
+      filePath: '/tmp/report.pdf',
+      terminalArtifactGrantId: 'grant-1'
+    }
+    await expect(openRuntimeFileWithDefaultApp(granted)).resolves.toBe(true)
+    expect(renewRestoredHostFileGrant).toHaveBeenCalled()
+    expect(openFilePath).toHaveBeenCalledWith('/tmp/report.pdf', 'runtime:wsl-ubuntu')
+  })
+
+  it('says a missing file is missing, not the raw ENOENT', async () => {
+    statRemoteRuntimeFile.mockRejectedValueOnce(
+      new Error("ENOENT: no such file or directory, stat '/home/me/repo/notes.md'")
+    )
+    await expect(openRuntimeFileWithDefaultApp(hostFile('wsl-ubuntu'))).rejects.toThrow(
+      /^File not found\. It may have been moved or deleted\.$/
+    )
+    expect(openFilePath).not.toHaveBeenCalled()
   })
 })

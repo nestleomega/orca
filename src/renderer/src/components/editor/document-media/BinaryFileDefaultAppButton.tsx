@@ -11,6 +11,7 @@ import {
   openRuntimeFileWithDefaultApp,
   opensRuntimeFileInPlace
 } from '@/runtime/files/reads/runtime-file-default-app-open'
+import { wslHostFileOpenToastAction } from '@/runtime/files/reads/runtime-file-wsl-host-open'
 
 async function openWithDefaultApp(
   source: RuntimeFileReadArgs
@@ -51,7 +52,8 @@ export function BinaryFileDefaultAppButton({
             "Failed to download '{{value0}}'.",
             { value0: basename(source.filePath) }
           )
-        )
+        ),
+        { action: wslHostFileOpenToastAction(outcome.error) }
       )
       return
     }
